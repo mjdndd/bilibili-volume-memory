@@ -1,0 +1,342 @@
+// ==UserScript==
+// @name         B站精确音量（每视频独立记忆）
+// @namespace    https://local/bvvol
+// @version      1.0.0
+// @description  默认音量 22；按 BV 号分别记忆每个视频的音量；1% 精确步进，想调 11 / 22 / 66 都能一次到位
+// @author       local
+// @match        https://www.bilibili.com/video/*
+// @match        https://www.bilibili.com/list/*
+// @match        https://www.bilibili.com/bangumi/play/*
+// @match        https://www.bilibili.com/festival/*
+// @match        https://www.bilibili.com/medialist/play/*
+// @icon         https://www.bilibili.com/favicon.ico
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @run-at       document-idle
+// @noframes
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  var STORE_KEY = 'bvvol_v1';
+  var DEFAULT_VOL = 22;
+
+  /* ---------------- 存储 ---------------- */
+  function loadCfg() {
+    var raw = null;
+    try {
+      raw = (typeof GM_getValue === 'function') ? GM_getValue(STORE_KEY, '') : localStorage.getItem(STORE_KEY);
+    } catch (e) { raw = null; }
+    var o = null;
+    if (raw) {
+      try { o = (typeof raw === 'string') ? JSON.parse(raw) : raw; } catch (e2) { o = null; }
+    }
+    if (!o || typeof o !== 'object') o = {};
+    if (typeof o.def !== 'number') o.def = DEFAULT_VOL;
+    if (!o.map || typeof o.map !== 'object') o.map = {};
+    return o;
+  }
+
+  function saveCfg() {
+    try {
+      var s = JSON.stringify(cfg);
+      if (typeof GM_setValue === 'function') GM_setValue(STORE_KEY, s);
+      else localStorage.setItem(STORE_KEY, s);
+    } catch (e) {}
+  }
+
+  var cfg = loadCfg();
+  var target = cfg.def;      // 当前目标音量，0-100 整数
+  var curKey = null;         // 当前视频标识
+  var gestureAt = 0;         // 最近一次用户操作时间，用来区分"人调的"和"B站自己写的"
+  var applying = false;      // 自己写 volume 时不当作"用户操作"
+  var saveTimer = 0;
+  var boundVideo = null;
+  var lastHref = '';
+
+  /* ---------------- 视频标识 ---------------- */
+  function videoKey() {
+    var p = location.pathname;
+    var m = p.match(/\/video\/(BV[0-9A-Za-z]{10})/);
+    if (m) {
+      var pg = new URLSearchParams(location.search).get('p');
+      return (pg && pg !== '1') ? (m[1] + '_p' + pg) : m[1];
+    }
+    m = p.match(/\/bangumi\/play\/((?:ep|ss)\d+)/);
+    if (m) return m[1];
+    var bv = new URLSearchParams(location.search).get('bvid');
+    if (bv) return bv;
+    return p + location.search;
+  }
+
+  function pickVolume(key) {
+    if (key && Object.prototype.hasOwnProperty.call(cfg.map, key)) return cfg.map[key];
+    return cfg.def;
+  }
+
+  function hasMemory(key) {
+    return !!(key && Object.prototype.hasOwnProperty.call(cfg.map, key));
+  }
+
+  /* ---------------- 音量操作 ---------------- */
+  function getVideo() {
+    var list = document.querySelectorAll('video');
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].currentSrc || list[i].readyState > 0) return list[i];
+    }
+    return list[0] || null;
+  }
+
+  function applyVolume(video, pct) {
+    if (!video) return;
+    var v = Math.min(1, Math.max(0, pct / 100));
+    applying = true;
+    try {
+      if (Math.abs(video.volume - v) > 0.0005) video.volume = v;
+    } catch (e) {}
+    applying = false;
+  }
+
+  function setVolume(pct, save) {
+    pct = Math.max(0, Math.min(100, Math.round(pct)));
+    target = pct;
+    applyVolume(getVideo(), pct);
+    if (save !== false && curKey) {
+      cfg.map[curKey] = pct;
+      saveCfg();
+    }
+    render();
+  }
+
+  /* ---------------- 绑定与监听 ---------------- */
+  function onUserVolume() {
+    if (applying) return;
+    // 1.5 秒内没有任何点击/按键，说明这次改动是 B站播放器自己写的，忽略，交给 tick 覆盖
+    if (Date.now() - gestureAt > 1500) return;
+    var pct = Math.round((boundVideo ? boundVideo.volume : target / 100) * 100);
+    if (pct === target) return;
+    target = pct;
+    if (curKey) {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(function () {
+        if (curKey) { cfg.map[curKey] = target; saveCfg(); }
+        render();
+      }, 400);
+    }
+    render();
+  }
+
+  function bind(video) {
+    if (!video || boundVideo === video) return;
+    if (boundVideo) {
+      try { boundVideo.removeEventListener('volumechange', onUserVolume); } catch (e) {}
+    }
+    boundVideo = video;
+    try {
+      video.addEventListener('volumechange', onUserVolume);
+      video.addEventListener('play', function () { applyVolume(video, target); });
+    } catch (e) {}
+    if (Math.abs(video.volume * 100 - target) > 0.5) applyVolume(video, target);
+  }
+
+  /* ---------------- 路由 ---------------- */
+  function route() {
+    var key = videoKey();
+    if (key === curKey) return;
+    curKey = key;
+    target = pickVolume(key);
+    var v0 = getVideo();
+    if (v0) { bind(v0); applyVolume(v0, target); }
+    render();
+  }
+
+  function tick() {
+    var v = getVideo();
+    if (v) {
+      bind(v);
+      // 用户刚动过手（拖滑块/按方向键）的 1.2 秒内不抢，避免和手动调节打架
+      if (Date.now() - gestureAt > 1200 && Math.abs(v.volume * 100 - target) > 0.5) {
+        applyVolume(v, target);
+      }
+    }
+    if (location.href !== lastHref) {
+      lastHref = location.href;
+      route();
+    }
+  }
+
+  /* ---------------- 面板 ---------------- */
+  var panel = null, nowEl = null, inputEl = null, defEl = null, tipEl = null, bodyEl = null;
+  var BTN_CSS = 'flex:1;background:#2a2a30;border:1px solid #444;color:#fff;border-radius:4px;padding:3px 0;cursor:pointer;font-size:12px;';
+  var NUM_CSS = 'width:48px;text-align:center;background:#2a2a30;border:1px solid #444;color:#fff;border-radius:4px;padding:2px;font-size:12px;';
+
+  function mk(tag, css, text) {
+    var e = document.createElement(tag);
+    if (css) e.style.cssText = css;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function buildPanel() {
+    if (document.getElementById('bvvol-panel')) { panel = document.getElementById('bvvol-panel'); }
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'bvvol-panel';
+      panel.style.cssText = 'position:fixed;right:16px;bottom:120px;z-index:2147483000;background:rgba(24,24,27,.94);color:#fff;' +
+        'font:12px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;border-radius:10px;padding:9px 11px;' +
+        'box-shadow:0 6px 20px rgba(0,0,0,.4);user-select:none;width:176px;';
+
+      var head = mk('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;');
+      var title = mk('span', 'font-weight:600;', '音量 ');
+      var now = mk('b', 'color:#00aeec;', '--');
+      now.id = 'bvvol-now';
+      title.appendChild(now);
+      var minBtn = mk('span', 'cursor:pointer;opacity:.55;padding:0 3px;font-size:13px;', '—');
+      minBtn.id = 'bvvol-min';
+      head.appendChild(title);
+      head.appendChild(minBtn);
+
+      var bodyDiv = mk('div', '');
+      bodyDiv.id = 'bvvol-body';
+
+      var row1 = mk('div', 'display:flex;gap:4px;margin-bottom:7px;');
+      var stepBtn = function (label, d) {
+        var b = mk('button', BTN_CSS, label);
+        b.setAttribute('data-d', String(d));
+        return b;
+      };
+      var numInput = mk('input', NUM_CSS);
+      numInput.id = 'bvvol-input';
+      numInput.type = 'number';
+      numInput.min = '0';
+      numInput.max = '100';
+      numInput.step = '1';
+      row1.appendChild(stepBtn('-5', -5));
+      row1.appendChild(stepBtn('-1', -1));
+      row1.appendChild(numInput);
+      row1.appendChild(stepBtn('+1', 1));
+      row1.appendChild(stepBtn('+5', 5));
+
+      var row2 = mk('div', 'display:flex;gap:4px;align-items:center;');
+      row2.appendChild(mk('span', 'opacity:.65;', '默认'));
+      var defInput = mk('input', NUM_CSS);
+      defInput.id = 'bvvol-def';
+      defInput.type = 'number';
+      defInput.min = '0';
+      defInput.max = '100';
+      defInput.step = '1';
+      row2.appendChild(defInput);
+      var saveBtn = mk('button', BTN_CSS, '设为默认');
+      saveBtn.id = 'bvvol-defsave';
+      row2.appendChild(saveBtn);
+
+      var tip = mk('div', 'margin-top:7px;opacity:.5;font-size:11px;', 'Alt+↑/↓ 微调 1%，加 Shift 调 5%');
+      tip.id = 'bvvol-tip';
+
+      bodyDiv.appendChild(row1);
+      bodyDiv.appendChild(row2);
+      bodyDiv.appendChild(tip);
+      panel.appendChild(head);
+      panel.appendChild(bodyDiv);
+      document.body.appendChild(panel);
+    }
+    nowEl = panel.querySelector('#bvvol-now');
+    inputEl = panel.querySelector('#bvvol-input');
+    defEl = panel.querySelector('#bvvol-def');
+    tipEl = panel.querySelector('#bvvol-tip');
+    bodyEl = panel.querySelector('#bvvol-body');
+
+    panel.querySelectorAll('button[data-d]').forEach(function (b) {
+      b.addEventListener('click', function () { setVolume(target + parseInt(b.getAttribute('data-d'), 10)); });
+    });
+
+    inputEl.addEventListener('change', function () {
+      var v = parseInt(inputEl.value, 10);
+      if (!isNaN(v)) setVolume(v);
+    });
+    inputEl.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); inputEl.blur(); }
+      e.stopPropagation();
+    });
+
+    panel.querySelector('#bvvol-defsave').addEventListener('click', function () {
+      var v = parseInt(defEl.value, 10);
+      if (isNaN(v)) return;
+      cfg.def = Math.max(0, Math.min(100, v));
+      saveCfg();
+      render();
+    });
+    defEl.addEventListener('keydown', function (e) { e.stopPropagation(); });
+
+    panel.querySelector('#bvvol-min').addEventListener('click', function () {
+      var hidden = bodyEl.style.display === 'none';
+      bodyEl.style.display = hidden ? 'block' : 'none';
+      panel.querySelector('#bvvol-min').textContent = hidden ? '—' : '+';
+    });
+
+    document.addEventListener('fullscreenchange', function () {
+      if (panel) panel.style.display = document.fullscreenElement ? 'none' : 'block';
+    });
+  }
+
+  function render() {
+    if (!panel || !nowEl) return;
+    nowEl.textContent = target + '%';
+    if (document.activeElement !== inputEl) inputEl.value = target;
+    if (document.activeElement !== defEl) defEl.value = cfg.def;
+    if (tipEl) {
+      if (!curKey) tipEl.textContent = 'Alt+↑/↓ 微调 1%，加 Shift 调 5%';
+      else if (hasMemory(curKey)) tipEl.textContent = '本视频已记忆 ' + cfg.map[curKey] + '%';
+      else tipEl.textContent = '新视频 · 默认 ' + cfg.def + '%';
+    }
+  }
+
+  /* ---------------- 快捷键 ---------------- */
+  // 记录用户操作时间，用于区分手动调节与播放器自身的写入
+  ['pointerdown', 'keydown', 'wheel'].forEach(function (ev) {
+    document.addEventListener(ev, function () { gestureAt = Date.now(); }, true);
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (!e.altKey) return;
+    if (e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    e.stopPropagation();
+    var step = e.shiftKey ? 5 : 1;
+    setVolume(target + (e.key === 'ArrowUp' ? step : -step));
+  }, true);
+
+  /* ---------------- 启动 ---------------- */
+  function start() {
+    buildPanel();
+    route();
+    tick();
+    setInterval(tick, 150);
+
+    // 播放器元素后插入时立刻接管，缩短"炸一下"的窗口
+    try {
+      new MutationObserver(function (muts) {
+        for (var i = 0; i < muts.length; i++) {
+          var added = muts[i].addedNodes;
+          for (var j = 0; j < added.length; j++) {
+            var n = added[j];
+            if (n.nodeType === 1 && (n.tagName === 'VIDEO' || (n.querySelector && n.querySelector('video')))) {
+              tick();
+              return;
+            }
+          }
+        }
+      }).observe(document.body, { childList: true, subtree: true });
+    } catch (e) {}
+
+    render();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
+})();

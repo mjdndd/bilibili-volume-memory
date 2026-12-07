@@ -1,0 +1,12 @@
+{
+  "name": "bilibili-volume-memory",
+  "version": "1.0.0",
+  "private": true,
+  "description": "把 1% 精调与按视频记忆音量内置进哔哩哔哩 Windows 客户端",
+  "scripts": {
+    "repatch": "node repatch.js"
+  },
+  "dependencies": {
+    "@electron/asar": "^4.3.4"
+  }
+}
