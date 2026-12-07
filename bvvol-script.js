@@ -35,6 +35,7 @@
     if (!o || typeof o !== 'object') o = {};
     if (typeof o.def !== 'number') o.def = DEFAULT_VOL;
     if (!o.map || typeof o.map !== 'object') o.map = {};
+    if (!o.pos || typeof o.pos !== 'object' || typeof o.pos.x !== 'number' || typeof o.pos.y !== 'number') o.pos = null;
     return o;
   }
 
@@ -167,7 +168,7 @@
   }
 
   /* ---------------- 面板 ---------------- */
-  var panel = null, nowEl = null, inputEl = null, defEl = null, tipEl = null, bodyEl = null;
+  var panel = null, nowEl = null, inputEl = null, defEl = null, tipEl = null, bodyEl = null, headEl = null;
   var BTN_CSS = 'flex:1;background:#2a2a30;border:1px solid #444;color:#fff;border-radius:4px;padding:3px 0;cursor:pointer;font-size:12px;';
   var NUM_CSS = 'width:48px;text-align:center;background:#2a2a30;border:1px solid #444;color:#fff;border-radius:4px;padding:2px;font-size:12px;';
 
@@ -176,6 +177,60 @@
     if (css) e.style.cssText = css;
     if (text != null) e.textContent = text;
     return e;
+  }
+
+  // 把面板放到 (x, y)，并夹在可视区域内
+  function placePanel(x, y) {
+    if (!panel) return;
+    var w = panel.offsetWidth || 176;
+    var h = panel.offsetHeight || 120;
+    var maxX = Math.max(4, window.innerWidth - w - 4);
+    var maxY = Math.max(4, window.innerHeight - h - 4);
+    x = Math.max(4, Math.min(maxX, Math.round(x)));
+    y = Math.max(4, Math.min(maxY, Math.round(y)));
+    panel.style.right = 'auto';
+    panel.style.bottom = 'auto';
+    panel.style.left = x + 'px';
+    panel.style.top = y + 'px';
+  }
+
+  // 按住标题栏拖动，松手记住位置
+  function bindDrag() {
+    var dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+    function onDown(e) {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.target && e.target.id === 'bvvol-min') return;
+      var r = panel.getBoundingClientRect();
+      dragging = true;
+      sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
+      try { headEl.setPointerCapture(e.pointerId); } catch (er) {}
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    function onMove(e) {
+      if (!dragging) return;
+      placePanel(ox + (e.clientX - sx), oy + (e.clientY - sy));
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    function onUp(e) {
+      if (!dragging) return;
+      dragging = false;
+      var r = panel.getBoundingClientRect();
+      cfg.pos = { x: Math.round(r.left), y: Math.round(r.top) };
+      saveCfg();
+      try { headEl.releasePointerCapture(e.pointerId); } catch (er) {}
+      e.stopPropagation();
+    }
+    if (!headEl || headEl.getAttribute('data-drag') === '1') return;
+    headEl.setAttribute('data-drag', '1');
+    headEl.addEventListener('pointerdown', onDown);
+    headEl.addEventListener('pointermove', onMove);
+    headEl.addEventListener('pointerup', onUp);
+    headEl.addEventListener('pointercancel', onUp);
+    window.addEventListener('resize', function () {
+      if (cfg.pos && panel) placePanel(cfg.pos.x, cfg.pos.y);
+    });
   }
 
   function buildPanel() {
@@ -187,7 +242,9 @@
         'font:12px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;border-radius:10px;padding:9px 11px;' +
         'box-shadow:0 6px 20px rgba(0,0,0,.4);user-select:none;width:176px;';
 
-      var head = mk('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;');
+      var head = mk('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;cursor:move;touch-action:none;');
+      head.id = 'bvvol-head';
+      head.title = '按住拖动';
       var title = mk('span', 'font-weight:600;', '音量 ');
       var now = mk('b', 'color:#00aeec;', '--');
       now.id = 'bvvol-now';
@@ -240,8 +297,12 @@
       panel.appendChild(head);
       panel.appendChild(bodyDiv);
       document.body.appendChild(panel);
+      if (cfg.pos) placePanel(cfg.pos.x, cfg.pos.y);
+      bindDrag();
     }
     nowEl = panel.querySelector('#bvvol-now');
+    headEl = panel.querySelector('#bvvol-head');
+    bindDrag();
     inputEl = panel.querySelector('#bvvol-input');
     defEl = panel.querySelector('#bvvol-def');
     tipEl = panel.querySelector('#bvvol-tip');

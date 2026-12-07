@@ -77,12 +77,18 @@ function main() {
   log('\n[1/6] 检查是否已经打过补丁...');
   let listing = '';
   try { listing = run(['list', asarPath]); } catch (e) { die('读取 app.asar 失败：' + e.message); }
+  const force = process.argv.indexOf('--force') >= 0;
   if (listing.indexOf('bvvol-patch.js') >= 0) {
-    log('当前已经是打过补丁的版本，无需重复操作。');
-    log('如果面板没出现，先完全退出客户端再重新打开一次。');
-    return;
+    if (!force) {
+      log('当前已经是打过补丁的版本，无需重复操作。');
+      log('想用更新后的脚本覆盖，加参数 --force 再运行一次。');
+      log('如果面板没出现，先完全退出客户端再重新打开一次。');
+      return;
+    }
+    log('强制重打：保留现有备份，只更新补丁文件。');
+  } else {
+    log('未打过补丁，开始注入。');
   }
-  log('未打过补丁，开始注入。');
 
   log('\n[2/6] 关闭哔哩哔哩...');
   try { cp.execFileSync('taskkill', ['/f', '/im', EXE_NAME], { stdio: 'ignore' }); } catch (e) {}
@@ -94,17 +100,21 @@ function main() {
   log('\n[3/6] 备份当前版本...');
   const orig = asarPath + '.orig';
   const prev = asarPath + '.orig.prev';
-  if (fs.existsSync(orig)) {
-    rmrf(prev);
-    fs.renameSync(orig, prev);
-    log('旧的 app.asar.orig 已改名为 app.asar.orig.prev');
+  if (fs.existsSync(orig) && force) {
+    log('保留已有的 app.asar.orig 备份不动（它仍是未打补丁的原版）');
+  } else {
+    if (fs.existsSync(orig)) {
+      rmrf(prev);
+      fs.renameSync(orig, prev);
+      log('旧的 app.asar.orig 已改名为 app.asar.orig.prev');
+    }
+    fs.copyFileSync(asarPath, orig);
+    const unpackedOrig = unpackedDir + '.orig';
+    if (fs.existsSync(unpackedDir) && !fs.existsSync(unpackedOrig)) {
+      copyDir(unpackedDir, unpackedOrig);
+    }
+    log('备份完成：app.asar.orig');
   }
-  fs.copyFileSync(asarPath, orig);
-  const unpackedOrig = unpackedDir + '.orig';
-  if (fs.existsSync(unpackedDir) && !fs.existsSync(unpackedOrig)) {
-    copyDir(unpackedDir, unpackedOrig);
-  }
-  log('备份完成：app.asar.orig');
 
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'bili-repatch-'));
   const srcDir = path.join(work, 'src');
