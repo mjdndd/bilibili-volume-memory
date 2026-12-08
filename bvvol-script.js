@@ -81,7 +81,24 @@
   }
 
   /* ---------------- 音量操作 ---------------- */
+  // 只认"真正在播的那个大播放器"，首页小窗预览、广告位的小视频都不算
+  function mainVideo() {
+    var list = document.querySelectorAll('video');
+    var best = null, bestArea = 0;
+    for (var i = 0; i < list.length; i++) {
+      var v = list[i];
+      var w = v.offsetWidth, h = v.offsetHeight;
+      if (w < 240 || h < 135) continue;
+      if (!(v.currentSrc || v.src)) continue;
+      var area = w * h;
+      if (area > bestArea) { bestArea = area; best = v; }
+    }
+    return best;
+  }
+
   function getVideo() {
+    var mv = mainVideo();
+    if (mv) return mv;
     var list = document.querySelectorAll('video');
     for (var i = 0; i < list.length; i++) {
       if (list[i].currentSrc || list[i].readyState > 0) return list[i];
@@ -165,6 +182,36 @@
       lastHref = location.href;
       route();
     }
+    syncVisibility();
+  }
+
+  // 只有当页面上真的有一个够大的播放器时才显示面板；首页、列表页一律不显示
+  function isPlayerPage() {
+    var p = (location.pathname + location.hash + location.search).toLowerCase();
+    return p.indexOf('player') >= 0 || p.indexOf('/video/') >= 0 ||
+      p.indexOf('bangumi') >= 0 || p.indexOf('/list/') >= 0 ||
+      p.indexOf('medialist') >= 0 || p.indexOf('festival') >= 0;
+  }
+
+  function panelShouldShow() {
+    var v = mainVideo();
+    if (!v) return false;
+    var r = v.getBoundingClientRect();
+    if (r.width < 240 || r.height < 135) return false;
+    // 必须和视口有交集，避免被拖到"看不见的地方"或隐藏容器里
+    var intersects = r.bottom > 20 && r.top < window.innerHeight - 20 &&
+      r.right > 40 && r.left < window.innerWidth - 20;
+    if (!intersects) return false;
+    // 播放页直接放行；非播放页只有在放长视频时才认（排除首页的广告/预览小视频）
+    if (isPlayerPage()) return true;
+    return isFinite(v.duration) && v.duration >= 120;
+  }
+
+  function syncVisibility() {
+    if (!panel) return;
+    var show = panelShouldShow() && !document.fullscreenElement;
+    var d = show ? 'block' : 'none';
+    if (panel.style.display !== d) panel.style.display = d;
   }
 
   /* ---------------- 面板 ---------------- */
@@ -240,7 +287,7 @@
       panel.id = 'bvvol-panel';
       panel.style.cssText = 'position:fixed;right:16px;bottom:120px;z-index:2147483000;background:rgba(24,24,27,.94);color:#fff;' +
         'font:12px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;border-radius:10px;padding:9px 11px;' +
-        'box-shadow:0 6px 20px rgba(0,0,0,.4);user-select:none;width:176px;';
+        'box-shadow:0 6px 20px rgba(0,0,0,.4);user-select:none;width:176px;display:none;';
 
       var head = mk('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;cursor:move;touch-action:none;');
       head.id = 'bvvol-head';
@@ -337,8 +384,9 @@
     });
 
     document.addEventListener('fullscreenchange', function () {
-      if (panel) panel.style.display = document.fullscreenElement ? 'none' : 'block';
+      syncVisibility();
     });
+    syncVisibility();
   }
 
   function render() {
