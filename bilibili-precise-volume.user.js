@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站精确音量（每视频独立记忆）
 // @namespace    https://local/bvvol
-// @version      1.0.0
+// @version      1.0.1
 // @description  默认音量 22；按 BV 号分别记忆每个视频的音量；1% 精确步进，想调 11 / 22 / 66 都能一次到位
 // @author       local
 // @match        https://www.bilibili.com/video/*
@@ -241,12 +241,16 @@
     panel.style.top = y + 'px';
   }
 
-  // 按住标题栏拖动，松手记住位置
+  // 按住标题栏拖动，松手记住位置；move/up 挂在 window 上，避免指针捕获异常导致拖不动
   function bindDrag() {
+    if (!headEl || headEl.getAttribute('data-drag') === '1') return;
+    headEl.setAttribute('data-drag', '1');
     var dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+
     function onDown(e) {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      if (e.target && e.target.id === 'bvvol-min') return;
+      var t = e.target;
+      if (t && (t.id === 'bvvol-min' || (t.closest && t.closest('#bvvol-min')))) return;
       var r = panel.getBoundingClientRect();
       dragging = true;
       sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
@@ -258,45 +262,45 @@
       if (!dragging) return;
       placePanel(ox + (e.clientX - sx), oy + (e.clientY - sy));
       e.preventDefault();
-      e.stopPropagation();
     }
-    function onUp(e) {
+    function onUp() {
       if (!dragging) return;
       dragging = false;
       var r = panel.getBoundingClientRect();
       cfg.pos = { x: Math.round(r.left), y: Math.round(r.top) };
       saveCfg();
-      try { headEl.releasePointerCapture(e.pointerId); } catch (er) {}
-      e.stopPropagation();
     }
-    if (!headEl || headEl.getAttribute('data-drag') === '1') return;
-    headEl.setAttribute('data-drag', '1');
     headEl.addEventListener('pointerdown', onDown);
-    headEl.addEventListener('pointermove', onMove);
-    headEl.addEventListener('pointerup', onUp);
-    headEl.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     window.addEventListener('resize', function () {
       if (cfg.pos && panel) placePanel(cfg.pos.x, cfg.pos.y);
     });
   }
 
   function buildPanel() {
-    if (document.getElementById('bvvol-panel')) { panel = document.getElementById('bvvol-panel'); }
-    if (!panel) {
+    var existing = document.getElementById('bvvol-panel');
+    if (existing) { panel = existing; }
+    if (!panel || !document.body.contains(panel)) {
+      document.querySelectorAll('#bvvol-panel').forEach(function (x) {
+        if (x !== panel) x.remove();
+      });
       panel = document.createElement('div');
       panel.id = 'bvvol-panel';
       panel.style.cssText = 'position:fixed;right:16px;bottom:120px;z-index:2147483000;background:rgba(24,24,27,.94);color:#fff;' +
         'font:12px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;border-radius:10px;padding:9px 11px;' +
-        'box-shadow:0 6px 20px rgba(0,0,0,.4);user-select:none;width:176px;display:none;';
+        'box-shadow:0 6px 20px rgba(0,0,0,.4);user-select:none;width:176px;display:none;' +
+        '-webkit-app-region:no-drag;pointer-events:auto;';
 
-      var head = mk('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;cursor:move;touch-action:none;');
+      var head = mk('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;cursor:move;touch-action:none;-webkit-app-region:no-drag;');
       head.id = 'bvvol-head';
       head.title = '按住拖动';
       var title = mk('span', 'font-weight:600;', '音量 ');
       var now = mk('b', 'color:#00aeec;', '--');
       now.id = 'bvvol-now';
       title.appendChild(now);
-      var minBtn = mk('span', 'cursor:pointer;opacity:.55;padding:0 3px;font-size:13px;', '—');
+      var minBtn = mk('span', 'cursor:pointer;opacity:.55;padding:0 3px;font-size:13px;-webkit-app-region:no-drag;');
       minBtn.id = 'bvvol-min';
       head.appendChild(title);
       head.appendChild(minBtn);
@@ -356,6 +360,8 @@
     bodyEl = panel.querySelector('#bvvol-body');
 
     panel.querySelectorAll('button[data-d]').forEach(function (b) {
+      if (b.getAttribute('data-bound')) return;
+      b.setAttribute('data-bound', '1');
       b.addEventListener('click', function () { setVolume(target + parseInt(b.getAttribute('data-d'), 10)); });
     });
 
@@ -368,20 +374,32 @@
       e.stopPropagation();
     });
 
-    panel.querySelector('#bvvol-defsave').addEventListener('click', function () {
-      var v = parseInt(defEl.value, 10);
-      if (isNaN(v)) return;
-      cfg.def = Math.max(0, Math.min(100, v));
-      saveCfg();
-      render();
-    });
+    var saveBtn = panel.querySelector('#bvvol-defsave');
+    if (saveBtn && !saveBtn.getAttribute('data-bound')) {
+      saveBtn.setAttribute('data-bound', '1');
+      saveBtn.addEventListener('click', function () {
+        var v = parseInt(defEl.value, 10);
+        if (isNaN(v)) return;
+        cfg.def = Math.max(0, Math.min(100, v));
+        saveCfg();
+        render();
+      });
+    }
     defEl.addEventListener('keydown', function (e) { e.stopPropagation(); });
 
-    panel.querySelector('#bvvol-min').addEventListener('click', function () {
-      var hidden = bodyEl.style.display === 'none';
-      bodyEl.style.display = hidden ? 'block' : 'none';
-      panel.querySelector('#bvvol-min').textContent = hidden ? '—' : '+';
-    });
+    var minBtn = panel.querySelector('#bvvol-min');
+    if (minBtn && !minBtn.getAttribute('data-bound')) {
+      minBtn.setAttribute('data-bound', '1');
+      minBtn.addEventListener('pointerdown', function (e) {
+        e.stopPropagation();
+        e.preventDefault();
+      });
+      minBtn.addEventListener('click', function () {
+        var hidden = bodyEl.style.display === 'none';
+        bodyEl.style.display = hidden ? 'block' : 'none';
+        minBtn.textContent = hidden ? '—' : '+';
+      });
+    }
 
     document.addEventListener('fullscreenchange', function () {
       syncVisibility();
