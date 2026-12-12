@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站精确音量（每视频独立记忆）
 // @namespace    https://local/bvvol
-// @version      1.0.1
+// @version      1.0.2
 // @description  默认音量 22；按 BV 号分别记忆每个视频的音量；1% 精确步进，想调 11 / 22 / 66 都能一次到位
 // @author       local
 // @match        https://www.bilibili.com/video/*
@@ -300,7 +300,7 @@
       var now = mk('b', 'color:#00aeec;', '--');
       now.id = 'bvvol-now';
       title.appendChild(now);
-      var minBtn = mk('span', 'cursor:pointer;opacity:.55;padding:0 3px;font-size:13px;-webkit-app-region:no-drag;');
+      var minBtn = mk('span', 'cursor:pointer;opacity:.55;padding:0 3px;font-size:13px;min-width:16px;text-align:center;-webkit-app-region:no-drag;', '—');
       minBtn.id = 'bvvol-min';
       head.appendChild(title);
       head.appendChild(minBtn);
